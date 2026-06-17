@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>MoCap LCM — Análisis cinemático móvil</title>
+<style>
+  :root{
+    --bg:#0A0E13; --panel:#121A23; --panel2:#0E151D; --line:#1E2A36;
+    --accent:#34E0C8; --vel:#FF5D8F; --peak:#FFB454;
+    --text:#DCE6EF; --muted:#5F6E7E;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Roboto Mono", Menlo, monospace;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+  html,body{margin:0; height:100%; background:var(--bg); color:var(--text); font-family:var(--sans)}
+  body{display:flex; flex-direction:column; overscroll-behavior:none}
+
+  header{
+    display:flex; align-items:center; justify-content:space-between;
+    padding:10px 14px; border-bottom:1px solid var(--line); gap:10px;
+  }
+  .brand{display:flex; align-items:baseline; gap:8px; min-width:0}
+  .brand b{font-size:15px; letter-spacing:.5px}
+  .brand span{font-size:10px; color:var(--muted); font-family:var(--mono); letter-spacing:1px; text-transform:uppercase}
+  .status{font-family:var(--mono); font-size:10.5px; color:var(--muted); display:flex; align-items:center; gap:6px; white-space:nowrap}
+  .dot{width:7px; height:7px; border-radius:50%; background:var(--muted); transition:.3s}
+  .dot.live{background:var(--accent); box-shadow:0 0 8px var(--accent)}
+  .dot.rec{background:var(--vel); box-shadow:0 0 8px var(--vel); animation:pulse 1s infinite}
+  @keyframes pulse{50%{opacity:.35}}
+
+  /* stage */
+  .stage{position:relative; width:100%; background:#000; flex:0 0 auto; overflow:hidden}
+  .stage video{display:none}
+  .stage canvas{display:block; width:100%; height:auto}
+  .hint{
+    position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    flex-direction:column; gap:14px; text-align:center; padding:24px; color:var(--muted);
+    font-size:13px; line-height:1.5;
+  }
+  .hint .big{font-size:15px; color:var(--text); max-width:300px}
+  .start-btn{
+    background:var(--accent); color:#04110E; border:none; font-weight:700;
+    padding:13px 26px; border-radius:10px; font-size:15px; font-family:var(--sans);
+    cursor:pointer; letter-spacing:.3px;
+  }
+  .err{color:var(--vel); max-width:320px; font-size:12.5px}
+
+  /* sparkline overlay */
+  .spark-wrap{
+    position:absolute; left:8px; right:8px; bottom:8px; height:56px;
+    background:rgba(8,12,17,.74); border:1px solid var(--line); border-radius:8px;
+    backdrop-filter:blur(3px); padding:5px 8px; display:none;
+  }
+  .spark-wrap.on{display:block}
+  .spark-lbl{font-family:var(--mono); font-size:9px; color:var(--muted); letter-spacing:.5px; text-transform:uppercase}
+  .spark-wrap canvas{width:100%; height:34px; display:block}
+
+  /* controls */
+  .controls{display:flex; gap:8px; padding:10px 12px; border-bottom:1px solid var(--line); flex-wrap:wrap}
+  .ctl{
+    flex:1 1 auto; min-width:64px; background:var(--panel); color:var(--text);
+    border:1px solid var(--line); border-radius:9px; padding:10px 8px; font-size:12px;
+    font-family:var(--sans); cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px;
+    transition:.15s;
+  }
+  .ctl:active{transform:scale(.97)}
+  .ctl.primary{background:var(--vel); border-color:var(--vel); color:#fff; font-weight:600}
+  .ctl.primary.recording{background:var(--panel); border-color:var(--vel); color:var(--vel)}
+  .ctl.ghost{flex:0 0 auto}
+  .ctl:disabled{opacity:.4}
+
+  /* metrics */
+  .panel{padding:12px; display:flex; flex-direction:column; gap:12px; overflow-y:auto; flex:1}
+  .focus-card{
+    background:linear-gradient(180deg,var(--panel),var(--panel2));
+    border:1px solid var(--line); border-radius:14px; padding:14px;
+  }
+  .focus-head{display:flex; align-items:center; justify-content:space-between; margin-bottom:10px}
+  .focus-head label{font-size:11px; color:var(--muted); font-family:var(--mono); text-transform:uppercase; letter-spacing:1px}
+  select{
+    background:var(--panel2); color:var(--text); border:1px solid var(--line);
+    border-radius:8px; padding:7px 9px; font-size:13px; font-family:var(--sans);
+  }
+  .readout{display:flex; align-items:flex-end; gap:18px; flex-wrap:wrap}
+  .big-num{font-family:var(--mono); font-size:52px; line-height:.9; font-weight:600; color:var(--accent); font-variant-numeric:tabular-nums}
+  .big-num .u{font-size:18px; color:var(--muted); margin-left:2px}
+  .vel-block{display:flex; flex-direction:column; gap:1px}
+  .vel-num{font-family:var(--mono); font-size:24px; color:var(--vel); font-variant-numeric:tabular-nums; line-height:1}
+  .vel-num .u{font-size:11px; color:var(--muted)}
+  .vel-lbl{font-size:9.5px; color:var(--muted); font-family:var(--mono); text-transform:uppercase; letter-spacing:.5px}
+
+  .rom-row{display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-top:14px}
+  .rom-cell{background:var(--panel2); border:1px solid var(--line); border-radius:9px; padding:8px 6px; text-align:center}
+  .rom-cell .v{font-family:var(--mono); font-size:17px; font-variant-numeric:tabular-nums}
+  .rom-cell .v.peak{color:var(--peak)}
+  .rom-cell .k{font-size:9px; color:var(--muted); font-family:var(--mono); text-transform:uppercase; margin-top:3px; letter-spacing:.5px}
+
+  .grid-title{font-size:10px; color:var(--muted); font-family:var(--mono); text-transform:uppercase; letter-spacing:1.5px; margin:2px 0}
+  .joint-grid{display:grid; grid-template-columns:repeat(2,1fr); gap:8px}
+  .jcell{
+    background:var(--panel); border:1px solid var(--line); border-radius:10px;
+    padding:9px 11px; display:flex; align-items:center; justify-content:space-between; cursor:pointer; transition:.15s;
+  }
+  .jcell.active{border-color:var(--accent); box-shadow:0 0 0 1px var(--accent) inset}
+  .jcell .name{font-size:12px; color:var(--text)}
+  .jcell .deg{font-family:var(--mono); font-size:16px; font-variant-numeric:tabular-nums; color:var(--accent)}
+  .jcell .deg.stale{color:var(--muted)}
+
+  .foot{font-size:10.5px; color:var(--muted); text-align:center; line-height:1.5; padding:4px 12px 14px}
+  .foot a{color:var(--accent); text-decoration:none}
+  @media(min-width:760px){
+    body{flex-direction:row}
+    .left{flex:1.3; display:flex; flex-direction:column; border-right:1px solid var(--line); min-width:0}
+    .panel{flex:1; max-width:440px}
+    header{position:relative}
+  }
+</style>
+</head>
+<body>
+  <div class="left">
+    <header>
+      <div class="brand"><b>MoCap LCM</b><span>cinemática móvil</span></div>
+      <div class="status"><span class="dot" id="dot"></span><span id="statusTxt">en espera</span></div>
+    </header>
+
+    <div class="stage" id="stage">
+      <video id="video" playsinline muted></video>
+      <canvas id="canvas"></canvas>
+      <div class="spark-wrap" id="sparkWrap">
+        <div class="spark-lbl" id="sparkLbl">velocidad angular · °/s</div>
+        <canvas id="spark"></canvas>
+      </div>
+      <div class="hint" id="hint">
+        <div class="big">Apunta la cámara a la persona en movimiento. Funciona mejor con el cuerpo entero visible y buena luz.</div>
+        <button class="start-btn" id="startBtn">Iniciar cámara</button>
+        <div class="err" id="err"></div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button class="ctl primary" id="recBtn" disabled>● Grabar</button>
+      <button class="ctl" id="resetBtn" disabled>↺ Reiniciar ROM</button>
+      <button class="ctl ghost" id="flipBtn" disabled title="Cambiar cámara">⟲</button>
+      <button class="ctl ghost" id="csvBtn" disabled title="Exportar CSV">CSV</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="focus-card">
+      <div class="focus-head">
+        <label>Articulación en foco</label>
+        <select id="jointSel"></select>
+      </div>
+      <div class="readout">
+        <div class="big-num"><span id="bigAngle">—</span><span class="u">°</span></div>
+        <div class="vel-block">
+          <div class="vel-num"><span id="velVal">—</span><span class="u"> °/s</span></div>
+          <div class="vel-lbl">velocidad angular</div>
+        </div>
+      </div>
+      <div class="rom-row">
+        <div class="rom-cell"><div class="v" id="romMin">—</div><div class="k">mín °</div></div>
+        <div class="rom-cell"><div class="v" id="romMax">—</div><div class="k">máx °</div></div>
+        <div class="rom-cell"><div class="v" id="romRange">—</div><div class="k">ROM °</div></div>
+        <div class="rom-cell"><div class="v peak" id="velPeak">—</div><div class="k">vel pico</div></div>
+      </div>
+    </div>
+
+    <div class="grid-title">Ángulos articulares · tiempo real</div>
+    <div class="joint-grid" id="jointGrid"></div>
+
+    <div class="foot">
+      Estimación 2D en el plano de imagen (MediaPipe Pose). Para cinemática clínica precisa usa el sistema Qualisys/QTM del LCM.<br>
+      Laboratorio de Ciencias del Movimiento · UPC
+    </div>
+  </div>
+
+<script type="module">
+import { PoseLandmarker, FilesetResolver }
+  from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.mjs";
+
+/* ---------- definición de articulaciones (índices MediaPipe Pose) ---------- */
+const JOINTS = [
+  { id:"knee_R",  name:"Rodilla der.",  pts:[24,26,28] },
+  { id:"knee_L",  name:"Rodilla izq.",  pts:[23,25,27] },
+  { id:"hip_R",   name:"Cadera der.",   pts:[12,24,26] },
+  { id:"hip_L",   name:"Cadera izq.",   pts:[11,23,25] },
+  { id:"elbow_R", name:"Codo der.",     pts:[12,14,16] },
+  { id:"elbow_L", name:"Codo izq.",     pts:[11,13,15] },
+  { id:"shldr_R", name:"Hombro der.",   pts:[24,12,14] },
+  { id:"shldr_L", name:"Hombro izq.",   pts:[23,11,13] },
+  { id:"ankle_R", name:"Tobillo der.",  pts:[26,28,32] },
+  { id:"ankle_L", name:"Tobillo izq.",  pts:[25,27,31] },
+];
+const CONNECTIONS = [
+  [11,12],[11,23],[12,24],[23,24],
+  [11,13],[13,15],[12,14],[14,16],
+  [23,25],[25,27],[27,31],[24,26],[26,28],[28,32]
+];
+
+/* ---------- estado ---------- */
+let landmarker=null, raf=null, lastVideoTime=-1;
+let stream=null, facing="environment";
+let recording=false;
+let focusId="knee_R";
+const prevAngle={}, prevTime={}, velEMA={};
+const rom={};            // id -> {min,max,peakVel}
+const sparkBuf=[];       // velocidad angular del foco
+const SPARK_N=140;
+let csvRows=[];          // [{t, angles...}]
+let recStart=0, fps=0, fpsT=performance.now(), fpsN=0;
+
+/* ---------- DOM ---------- */
+const video=document.getElementById("video");
+const canvas=document.getElementById("canvas"), ctx=canvas.getContext("2d");
+const spark=document.getElementById("spark"), sctx=spark.getContext("2d");
+const dot=document.getElementById("dot"), statusTxt=document.getElementById("statusTxt");
+const hint=document.getElementById("hint"), errBox=document.getElementById("err");
+const startBtn=document.getElementById("startBtn");
+const recBtn=document.getElementById("recBtn"), resetBtn=document.getElementById("resetBtn");
+const flipBtn=document.getElementById("flipBtn"), csvBtn=document.getElementById("csvBtn");
+const jointSel=document.getElementById("jointSel"), jointGrid=document.getElementById("jointGrid");
+const sparkWrap=document.getElementById("sparkWrap"), sparkLbl=document.getElementById("sparkLbl");
+
+/* poblar selector + grilla */
+JOINTS.forEach(j=>{
+  const o=document.createElement("option"); o.value=j.id; o.textContent=j.name; jointSel.appendChild(o);
+  const c=document.createElement("div"); c.className="jcell"; c.dataset.id=j.id;
+  c.innerHTML=`<span class="name">${j.name}</span><span class="deg stale" id="g_${j.id}">—</span>`;
+  c.onclick=()=>setFocus(j.id);
+  jointGrid.appendChild(c);
+  rom[j.id]={min:Infinity,max:-Infinity,peakVel:0};
+});
+jointSel.value=focusId;
+jointSel.onchange=()=>setFocus(jointSel.value);
+function setFocus(id){
+  focusId=id; jointSel.value=id; sparkBuf.length=0;
+  document.querySelectorAll(".jcell").forEach(c=>c.classList.toggle("active",c.dataset.id===id));
+}
+setFocus(focusId);
+
+/* ---------- geometría ---------- */
+function angle(A,B,C){
+  const abx=A.x-B.x, aby=A.y-B.y, cbx=C.x-B.x, cby=C.y-B.y;
+  const dot_=abx*cbx+aby*cby, cross=Math.abs(abx*cby-aby*cbx);
+  return Math.atan2(cross,dot_)*180/Math.PI;
+}
+function vis(lm,i){ return lm[i] && (lm[i].visibility===undefined || lm[i].visibility>0.5); }
+
+/* ---------- cámara + modelo ---------- */
+async function initModel(){
+  statusTxt.textContent="cargando modelo…";
+  const files=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm");
+  landmarker=await PoseLandmarker.createFromOptions(files,{
+    baseOptions:{
+      modelAssetPath:"https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+      delegate:"GPU"
+    },
+    runningMode:"VIDEO", numPoses:1, minPoseDetectionConfidence:0.5
+  });
+}
+async function startCamera(){
+  errBox.textContent="";
+  if(!navigator.mediaDevices?.getUserMedia){
+    errBox.textContent="Este navegador no permite acceso a la cámara. Abre la app vía HTTPS (por ejemplo GitHub Pages).";
+    return;
+  }
+  try{
+    startBtn.disabled=true; startBtn.textContent="Cargando…";
+    if(!landmarker) await initModel();
+    if(stream) stream.getTracks().forEach(t=>t.stop());
+    stream=await navigator.mediaDevices.getUserMedia({
+      video:{facingMode:facing, width:{ideal:1280}, height:{ideal:720}}, audio:false
+    });
+    video.srcObject=stream;
+    await video.play();
+    hint.style.display="none";
+    dot.classList.add("live"); statusTxt.textContent="rastreando";
+    [recBtn,resetBtn,flipBtn,csvBtn].forEach(b=>b.disabled=false);
+    sparkWrap.classList.add("on");
+    cancelAnimationFrame(raf); loop();
+  }catch(e){
+    startBtn.disabled=false; startBtn.textContent="Iniciar cámara";
+    errBox.textContent="No se pudo abrir la cámara: "+(e.message||e.name)+". Revisa los permisos del navegador.";
+  }
+}
+
+/* ---------- bucle ---------- */
+function loop(){
+  raf=requestAnimationFrame(loop);
+  if(video.readyState<2) return;
+  const w=video.videoWidth, h=video.videoHeight;
+  if(canvas.width!==w){ canvas.width=w; canvas.height=h; }
+
+  const now=performance.now();
+  let res=null;
+  if(video.currentTime!==lastVideoTime){
+    lastVideoTime=video.currentTime;
+    res=landmarker.detectForVideo(video,now);
+  }
+  // dibujar video (espejo si es cámara frontal)
+  ctx.save();
+  if(facing==="user"){ ctx.translate(w,0); ctx.scale(-1,1); }
+  ctx.drawImage(video,0,0,w,h);
+  ctx.restore();
+
+  if(res && res.landmarks && res.landmarks.length){
+    const lm=res.landmarks[0];
+    const P=lm.map(p=> facing==="user" ? {x:(1-p.x)*w, y:p.y*h, visibility:p.visibility}
+                                       : {x:p.x*w, y:p.y*h, visibility:p.visibility});
+    drawSkeleton(lm,P,w,h);
+    updateMetrics(lm,P,now);
+    statusTxt.textContent="rastreando";
+  } else if(res){
+    statusTxt.textContent="sin persona en cuadro";
+    JOINTS.forEach(j=>document.getElementById("g_"+j.id).classList.add("stale"));
+  }
+
+  // fps
+  fpsN++; if(now-fpsT>500){ fps=Math.round(fpsN*1000/(now-fpsT)); fpsN=0; fpsT=now; }
+  drawSpark();
+}
+
+function drawSkeleton(lm,P,w,h){
+  const r=Math.max(2,w/260);
+  ctx.lineWidth=Math.max(2,w/300); ctx.strokeStyle="rgba(52,224,200,.55)";
+  ctx.beginPath();
+  CONNECTIONS.forEach(([a,b])=>{ if(vis(lm,a)&&vis(lm,b)){ ctx.moveTo(P[a].x,P[a].y); ctx.lineTo(P[b].x,P[b].y);} });
+  ctx.stroke();
+  ctx.fillStyle="#9af5e6";
+  P.forEach((p,i)=>{ if(i>10 && vis(lm,i)){ ctx.beginPath(); ctx.arc(p.x,p.y,r,0,7); ctx.fill(); } });
+
+  // arco + valor en cada articulación
+  JOINTS.forEach(j=>{
+    const [a,b,c]=j.pts;
+    if(!(vis(lm,a)&&vis(lm,b)&&vis(lm,c))) return;
+    const ang=angle(P[a],P[b],P[c]);
+    const isFocus=j.id===focusId;
+    const col=isFocus?"#34E0C8":"rgba(220,230,239,.6)";
+    const a1=Math.atan2(P[a].y-P[b].y,P[a].x-P[b].x);
+    const a2=Math.atan2(P[c].y-P[b].y,P[c].x-P[b].x);
+    ctx.strokeStyle=col; ctx.lineWidth=isFocus?Math.max(3,w/260):Math.max(2,w/420);
+    ctx.beginPath(); ctx.arc(P[b].x,P[b].y, Math.max(14,w/26), a1,a2, false); ctx.stroke();
+    if(isFocus){
+      ctx.font=`700 ${Math.max(13,w/40)}px ui-monospace,monospace`;
+      ctx.fillStyle="#34E0C8"; ctx.textAlign="left";
+      ctx.fillText(Math.round(ang)+"°", P[b].x+Math.max(16,w/24), P[b].y);
+    }
+  });
+}
+
+function updateMetrics(lm,P,now){
+  let csv={t:((now-recStart)/1000)};
+  JOINTS.forEach(j=>{
+    const [a,b,c]=j.pts;
+    const el=document.getElementById("g_"+j.id);
+    if(!(vis(lm,a)&&vis(lm,b)&&vis(lm,c))){ el.classList.add("stale"); el.textContent="—"; return; }
+    const ang=angle(P[a],P[b],P[c]);
+    el.classList.remove("stale"); el.textContent=Math.round(ang)+"°";
+    // velocidad angular (EMA)
+    let av=0;
+    if(prevTime[j.id]!=null){
+      const dt=(now-prevTime[j.id])/1000;
+      if(dt>0){ const raw=(ang-prevAngle[j.id])/dt; velEMA[j.id]=velEMA[j.id]==null?raw:velEMA[j.id]*0.7+raw*0.3; av=velEMA[j.id]; }
+    }
+    prevAngle[j.id]=ang; prevTime[j.id]=now;
+    if(recording){
+      const R=rom[j.id];
+      R.min=Math.min(R.min,ang); R.max=Math.max(R.max,ang);
+      R.peakVel=Math.max(R.peakVel,Math.abs(av));
+    }
+    csv[j.id]=ang.toFixed(1);
+    if(j.id===focusId){
+      document.getElementById("bigAngle").textContent=Math.round(ang);
+      document.getElementById("velVal").textContent=(av>=0?"+":"")+Math.round(av);
+      sparkBuf.push(av); if(sparkBuf.length>SPARK_N) sparkBuf.shift();
+    }
+  });
+  if(recording){ csvRows.push(csv); refreshRom(); }
+}
+
+function refreshRom(){
+  const R=rom[focusId];
+  document.getElementById("romMin").textContent=isFinite(R.min)?Math.round(R.min):"—";
+  document.getElementById("romMax").textContent=isFinite(R.max)?Math.round(R.max):"—";
+  document.getElementById("romRange").textContent=isFinite(R.min)?Math.round(R.max-R.min):"—";
+  document.getElementById("velPeak").textContent=R.peakVel?Math.round(R.peakVel):"—";
+}
+
+function drawSpark(){
+  const W=spark.clientWidth, H=spark.clientHeight;
+  if(spark.width!==W){ spark.width=W; spark.height=H; }
+  sctx.clearRect(0,0,W,H);
+  sctx.strokeStyle="rgba(95,110,126,.35)"; sctx.lineWidth=1;
+  sctx.beginPath(); sctx.moveTo(0,H/2); sctx.lineTo(W,H/2); sctx.stroke();
+  if(sparkBuf.length<2) return;
+  let mx=10; sparkBuf.forEach(v=>mx=Math.max(mx,Math.abs(v)));
+  sctx.strokeStyle="#FF5D8F"; sctx.lineWidth=1.6; sctx.beginPath();
+  sparkBuf.forEach((v,i)=>{
+    const x=i/(SPARK_N-1)*W, y=H/2 - (v/mx)*(H/2-2);
+    i?sctx.lineTo(x,y):sctx.moveTo(x,y);
+  });
+  sctx.stroke();
+  sparkLbl.textContent=`velocidad angular · ${JOINTS.find(j=>j.id===focusId).name} · ${fps} fps`;
+}
+
+/* ---------- controles ---------- */
+recBtn.onclick=()=>{
+  recording=!recording;
+  recBtn.classList.toggle("recording",recording);
+  if(recording){
+    recBtn.textContent="■ Detener"; recStart=performance.now(); csvRows=[];
+    JOINTS.forEach(j=>{rom[j.id]={min:Infinity,max:-Infinity,peakVel:0};});
+    dot.classList.add("rec");
+  }else{
+    recBtn.textContent="● Grabar"; dot.classList.remove("rec");
+  }
+};
+resetBtn.onclick=()=>{
+  JOINTS.forEach(j=>{rom[j.id]={min:Infinity,max:-Infinity,peakVel:0};});
+  csvRows=[]; refreshRom();
+};
+flipBtn.onclick=()=>{ facing = facing==="environment"?"user":"environment"; startCamera(); };
+csvBtn.onclick=()=>{
+  if(!csvRows.length){ alert("Graba una serie primero para exportar datos."); return; }
+  const cols=["t",...JOINTS.map(j=>j.id)];
+  const head=["tiempo_s",...JOINTS.map(j=>j.name.replace(/\s/g,"_"))].join(",");
+  const lines=csvRows.map(r=>cols.map(c=> c==="t"?r.t.toFixed(3):(r[c]??"")).join(","));
+  const blob=new Blob([head+"\n"+lines.join("\n")],{type:"text/csv"});
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(blob); a.download="mocap_lcm.csv"; a.click();
+};
+startBtn.onclick=startCamera;
+window.addEventListener("beforeunload",()=>{ if(stream) stream.getTracks().forEach(t=>t.stop()); });
+</script>
+</body>
+</html>
